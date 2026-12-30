@@ -1,0 +1,726 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Hardened Primitives
+    // ------------------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.size() >= 3 && email.size() <= 200 && email.matches('^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$');
+    }
+
+    function isOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    function isOptionalPattern(data, field, maxLen, regex) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen && data[field].matches(regex));
+    }
+
+    function isBoundedStringList(arr, maxLen) {
+      return arr is list
+        && arr.size() <= maxLen
+        && (arr.size() == 0 || arr[0] is string);
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'ziyatovzafar98@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isOwner(ownerId) {
+      return isVerifiedUser() && request.auth.uid == ownerId;
+    }
+
+    function isValidCreateTimestamps(data) {
+      return data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.createdAt == request.time
+        && data.updatedAt == request.time;
+    }
+
+    function isValidUpdateTimestamps() {
+      return incoming().createdAt is timestamp
+        && incoming().updatedAt is timestamp
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+    }
+
+    // ------------------------------------------------------------------
+    // Entity Validation Blueprints (called on BOTH create and update)
+    // ------------------------------------------------------------------
+    function isValidUser(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && (!('email' in data) || isValidEmail(data.email))
+        && isOptionalString(data, 'username', 64)
+        && isOptionalPattern(data, 'telegramId', 32, '^-?[0-9]{0,20}$')
+        && data.status in ['active', 'inactive', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdmin(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && isValidEmail(data.email)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.roleId is string && isValidId(data.roleId)
+        && data.isOwner is bool
+        && data.status in ['active', 'inactive', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRole(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 64 && data.code.matches('^[a-z0-9_]+$')
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.description is string && data.description.size() <= 300
+        && isBoundedStringList(data.permissionCodes, 30)
+        && data.status in ['active', 'inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPermission(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 64 && data.code.matches('^[a-z0-9._]+$')
+        && data.module is string && data.module.size() >= 2 && data.module.size() <= 64
+        && data.description is string && data.description.size() <= 300
+        && data.status in ['active', 'inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdvertisement(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 3 && data.title.size() <= 140
+        && data.bodyText is string && data.bodyText.size() >= 3 && data.bodyText.size() <= 4000
+        && isOptionalString(data, 'targetUrl', 500)
+        && isOptionalString(data, 'ctaLabel', 80)
+        && data.budgetAmount is number && data.budgetAmount >= 0 && data.budgetAmount <= 1000000000000
+        && data.currency in ['UZS', 'USD']
+        && (!('mediaFileIds' in data) || isBoundedStringList(data.mediaFileIds, 10))
+        && isOptionalPattern(data, 'categoryId', 128, '^[a-zA-Z0-9_\\-]*$')
+        && data.status in ['draft', 'pending', 'approved', 'rejected', 'published', 'paused', 'completed', 'cancelled', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdCategory(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 100
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 80 && data.slug.matches('^[a-z0-9-]+$')
+        && isOptionalString(data, 'description', 300)
+        && data.status in ['active', 'inactive', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdTemplate(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.bodyText is string && data.bodyText.size() >= 5 && data.bodyText.size() <= 4000
+        && isOptionalPattern(data, 'categoryId', 128, '^[a-zA-Z0-9_\\-]*$')
+        && data.status in ['active', 'inactive', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChannel(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 140
+        && isOptionalString(data, 'username', 64)
+        && data.subscribers is number && data.subscribers >= 0
+        && data.priceAmount is number && data.priceAmount >= 0
+        && data.currency in ['UZS', 'USD']
+        && data.status in ['active', 'inactive', 'paused', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWallet(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.currency in ['UZS', 'USD']
+        && data.balance is number && data.balance >= 0
+        && data.lockedBalance is number && data.lockedBalance >= 0
+        && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTransaction(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.type in ['deposit', 'spend', 'refund', 'adjustment']
+        && data.amount is number && data.amount >= 0
+        && data.currency in ['UZS', 'USD']
+        && data.description is string && data.description.size() <= 300
+        && data.status in ['pending', 'completed', 'failed', 'cancelled', 'refunded']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPayment(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.provider is string && data.provider.size() >= 2 && data.provider.size() <= 64
+        && data.amount is number && data.amount >= 0
+        && data.currency in ['UZS', 'USD']
+        && isOptionalString(data, 'reference', 128)
+        && data.status in ['pending', 'completed', 'failed', 'cancelled', 'refunded']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPaymentAttempt(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.paymentId is string && isValidId(data.paymentId)
+        && data.provider is string && data.provider.size() >= 2 && data.provider.size() <= 64
+        && isOptionalString(data, 'reason', 300)
+        && data.status in ['pending', 'completed', 'failed', 'cancelled']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPricingPlan(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.description is string && data.description.size() <= 400
+        && data.durationHours is number && data.durationHours > 0 && data.durationHours <= 8760
+        && data.priceAmount is number && data.priceAmount >= 0
+        && data.currency in ['UZS', 'USD']
+        && data.status in ['active', 'inactive', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidNotification(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && data.message is string && data.message.size() >= 1 && data.message.size() <= 1000
+        && data.status in ['unread', 'read', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSupportMessage(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 160
+        && data.body is string && data.body.size() >= 2 && data.body.size() <= 2000
+        && isOptionalString(data, 'reply', 2000)
+        && data.status in ['open', 'resolved', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.actorType in ['admin', 'system', 'customer']
+        && data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 128
+        && isOptionalString(data, 'actorEmail', 200)
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 120
+        && data.resourceType is string && data.resourceType.size() >= 2 && data.resourceType.size() <= 64
+        && isOptionalString(data, 'resourceId', 128)
+        && data.status in ['completed', 'failed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSystemSetting(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.key is string && data.key.size() >= 2 && data.key.size() <= 120 && data.key.matches('^[a-zA-Z0-9._\\-]+$')
+        && data.value is string && data.value.size() <= 1000
+        && data.group in ['general', 'telegram', 'payments', 'backup', 'security']
+        && data.description is string && data.description.size() <= 300
+        && data.isSecret == false
+        && data.status in ['active', 'inactive']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidMediaAsset(data, docId) {
+      return data.id is string && isValidId(data.id) && data.id == docId
+        && data.ownerId is string && isValidId(data.ownerId)
+        && data.telegramFileId is string && data.telegramFileId.size() >= 5 && data.telegramFileId.size() <= 300
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 160
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 80
+        && data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 52428800
+        && data.folder in ['images', 'videos', 'advertisements']
+        && (!('telegramMessageId' in data) || data.telegramMessageId is number)
+        && data.mediaUrl is string && data.mediaUrl.size() >= 1 && data.mediaUrl.size() <= 400
+        && data.status in ['active', 'archived']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // 1. Users (PII Isolated)
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'displayName', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'displayName', 'email', 'username', 'telegramId', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming())
+        && ((incoming().ownerId == request.auth.uid && incoming().status == 'active') || isAdmin());
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUser(incoming(), userId)
+        && isValidUpdateTimestamps()
+        && incoming().ownerId == existing().ownerId
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'username', 'telegramId', 'status', 'updatedAt'])) ||
+          (isOwner(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'username', 'updatedAt']))
+        );
+      allow delete: if isValidId(userId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 2. Admins (RBAC Master Source of Truth)
+    // ------------------------------------------------------------------
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isOwner(adminId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(adminId)
+        && isValidAdmin(incoming(), adminId)
+        && incoming().keys().hasAll(['id', 'email', 'displayName', 'roleId', 'isOwner', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'email', 'displayName', 'roleId', 'isOwner', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(adminId)
+        && isValidAdmin(incoming(), adminId)
+        && isValidUpdateTimestamps()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'roleId', 'status', 'updatedAt']);
+      allow delete: if isValidId(adminId) && isAdmin() && existing().isOwner == false;
+    }
+
+    // ------------------------------------------------------------------
+    // 3. Roles & Permissions (Admin Managed)
+    // ------------------------------------------------------------------
+    match /roles/{roleId} {
+      allow get: if isValidId(roleId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(roleId)
+        && isValidRole(incoming(), roleId)
+        && incoming().keys().hasAll(['id', 'code', 'name', 'description', 'permissionCodes', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'code', 'name', 'description', 'permissionCodes', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(roleId)
+        && isValidRole(incoming(), roleId)
+        && isValidUpdateTimestamps()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'permissionCodes', 'status', 'updatedAt']);
+      allow delete: if isValidId(roleId) && isAdmin();
+    }
+
+    match /permissions/{permissionId} {
+      allow get: if isValidId(permissionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(permissionId)
+        && isValidPermission(incoming(), permissionId)
+        && incoming().keys().hasAll(['id', 'code', 'module', 'description', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'code', 'module', 'description', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(permissionId)
+        && isValidPermission(incoming(), permissionId)
+        && isValidUpdateTimestamps()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['module', 'description', 'status', 'updatedAt']);
+      allow delete: if isValidId(permissionId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 4. Advertisements (Owner & Admin with Terminal State Lock)
+    // ------------------------------------------------------------------
+    match /advertisements/{adId} {
+      allow get: if isValidId(adId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(adId)
+        && isValidAdvertisement(incoming(), adId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'title', 'bodyText', 'budgetAmount', 'currency', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'title', 'bodyText', 'targetUrl', 'ctaLabel', 'budgetAmount', 'currency', 'mediaFileIds', 'categoryId', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming())
+        && (
+          isAdmin() ||
+          (incoming().ownerId == request.auth.uid && incoming().status in ['draft', 'pending'])
+        );
+      allow update: if isVerifiedUser()
+        && isValidId(adId)
+        && isValidAdvertisement(incoming(), adId)
+        && isValidUpdateTimestamps()
+        && incoming().ownerId == existing().ownerId
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'title', 'bodyText', 'targetUrl', 'ctaLabel', 'budgetAmount', 'currency', 'mediaFileIds', 'categoryId', 'status', 'updatedAt'
+          ])) ||
+          (
+            isOwner(existing().ownerId)
+            && !(existing().status in ['completed', 'cancelled', 'archived', 'published'])
+            && incoming().status in ['draft', 'pending', 'cancelled']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'title', 'bodyText', 'targetUrl', 'ctaLabel', 'budgetAmount', 'currency', 'mediaFileIds', 'categoryId', 'status', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isValidId(adId) && (isAdmin() || (isOwner(existing().ownerId) && existing().status == 'draft'));
+    }
+
+    // ------------------------------------------------------------------
+    // 5. Public Catalog (Active-Only Non-PII Reads, Admin Writes)
+    // ------------------------------------------------------------------
+    match /advertisement_categories/{categoryId} {
+      allow get: if isValidId(categoryId) && (existing().status == 'active' || isAdmin());
+      allow list: if resource.data.status == 'active' || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(categoryId)
+        && isValidAdCategory(incoming(), categoryId)
+        && incoming().keys().hasAll(['id', 'name', 'slug', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'name', 'slug', 'description', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(categoryId)
+        && isValidAdCategory(incoming(), categoryId)
+        && isValidUpdateTimestamps()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'slug', 'description', 'status', 'updatedAt']);
+      allow delete: if isValidId(categoryId) && isAdmin();
+    }
+
+    match /advertisement_templates/{templateId} {
+      allow get: if isValidId(templateId) && (existing().status == 'active' || isAdmin());
+      allow list: if resource.data.status == 'active' || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(templateId)
+        && isValidAdTemplate(incoming(), templateId)
+        && incoming().keys().hasAll(['id', 'name', 'bodyText', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'name', 'bodyText', 'categoryId', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(templateId)
+        && isValidAdTemplate(incoming(), templateId)
+        && isValidUpdateTimestamps()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'bodyText', 'categoryId', 'status', 'updatedAt']);
+      allow delete: if isValidId(templateId) && isAdmin();
+    }
+
+    match /channels/{channelId} {
+      allow get: if isValidId(channelId) && (existing().status == 'active' || isAdmin());
+      allow list: if resource.data.status == 'active' || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(channelId)
+        && isValidChannel(incoming(), channelId)
+        && incoming().keys().hasAll(['id', 'title', 'subscribers', 'priceAmount', 'currency', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'title', 'username', 'subscribers', 'priceAmount', 'currency', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(channelId)
+        && isValidChannel(incoming(), channelId)
+        && isValidUpdateTimestamps()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'username', 'subscribers', 'priceAmount', 'currency', 'status', 'updatedAt']);
+      allow delete: if isValidId(channelId) && isAdmin();
+    }
+
+    match /pricing_plans/{planId} {
+      allow get: if isValidId(planId) && (existing().status == 'active' || isAdmin());
+      allow list: if resource.data.status == 'active' || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(planId)
+        && isValidPricingPlan(incoming(), planId)
+        && incoming().keys().hasAll(['id', 'name', 'description', 'durationHours', 'priceAmount', 'currency', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'name', 'description', 'durationHours', 'priceAmount', 'currency', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(planId)
+        && isValidPricingPlan(incoming(), planId)
+        && isValidUpdateTimestamps()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'description', 'durationHours', 'priceAmount', 'currency', 'status', 'updatedAt']);
+      allow delete: if isValidId(planId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 6. Finance & Ledger (Owner Read, Admin-Only Write)
+    // ------------------------------------------------------------------
+    match /wallets/{walletId} {
+      allow get: if isValidId(walletId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isAdmin()
+        && isValidId(walletId)
+        && isValidWallet(incoming(), walletId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'currency', 'balance', 'lockedBalance', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'currency', 'balance', 'lockedBalance', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(walletId)
+        && isValidWallet(incoming(), walletId)
+        && isValidUpdateTimestamps()
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['balance', 'lockedBalance', 'status', 'updatedAt']);
+      allow delete: if isValidId(walletId) && isAdmin();
+    }
+
+    match /transactions/{transactionId} {
+      allow get: if isValidId(transactionId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isAdmin()
+        && isValidId(transactionId)
+        && isValidTransaction(incoming(), transactionId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'type', 'amount', 'currency', 'description', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'type', 'amount', 'currency', 'description', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(transactionId)
+        && isValidTransaction(incoming(), transactionId)
+        && isValidUpdateTimestamps()
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['description', 'status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isAdmin()
+        && isValidId(paymentId)
+        && isValidPayment(incoming(), paymentId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'provider', 'amount', 'currency', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'provider', 'amount', 'currency', 'reference', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(paymentId)
+        && isValidPayment(incoming(), paymentId)
+        && isValidUpdateTimestamps()
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reference', 'status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /payment_attempts/{attemptId} {
+      allow get: if isValidId(attemptId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isAdmin()
+        && isValidId(attemptId)
+        && isValidPaymentAttempt(incoming(), attemptId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'paymentId', 'provider', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'paymentId', 'provider', 'reason', 'status', 'createdAt', 'updatedAt'])
+        && exists(/databases/$(database)/documents/payments/$(incoming().paymentId))
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(attemptId)
+        && isValidPaymentAttempt(incoming(), attemptId)
+        && isValidUpdateTimestamps()
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['reason', 'status', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // 7. Notifications & Support Messages
+    // ------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      allow get: if isValidId(notificationId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isAdmin()
+        && isValidId(notificationId)
+        && isValidNotification(incoming(), notificationId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'title', 'message', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'title', 'message', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isVerifiedUser()
+        && isValidId(notificationId)
+        && isValidNotification(incoming(), notificationId)
+        && isValidUpdateTimestamps()
+        && incoming().ownerId == existing().ownerId
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'status', 'updatedAt'])) ||
+          (isOwner(existing().ownerId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+      allow delete: if isValidId(notificationId) && isAdmin();
+    }
+
+    match /support_messages/{messageId} {
+      allow get: if isValidId(messageId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(messageId)
+        && isValidSupportMessage(incoming(), messageId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'subject', 'body', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'subject', 'body', 'reply', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming())
+        && (isAdmin() || (incoming().ownerId == request.auth.uid && incoming().status == 'open' && !('reply' in incoming())));
+      allow update: if isVerifiedUser()
+        && isValidId(messageId)
+        && isValidSupportMessage(incoming(), messageId)
+        && isValidUpdateTimestamps()
+        && incoming().ownerId == existing().ownerId
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['subject', 'body', 'reply', 'status', 'updatedAt'])) ||
+          (isOwner(existing().ownerId)
+            && existing().status == 'open'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['body', 'updatedAt']))
+        );
+      allow delete: if isValidId(messageId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 8. Audit Logs (Append-Only for Admins, Zero Client Mutation)
+    // ------------------------------------------------------------------
+    match /audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(logId)
+        && isValidAuditLog(incoming(), logId)
+        && incoming().keys().hasAll(['id', 'actorType', 'actorId', 'action', 'resourceType', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'actorType', 'actorId', 'actorEmail', 'action', 'resourceType', 'resourceId', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if false;
+      allow delete: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // 9. System Settings (Non-Secret Admin Config Only)
+    // ------------------------------------------------------------------
+    match /system_settings/{settingId} {
+      allow get: if isValidId(settingId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(settingId)
+        && isValidSystemSetting(incoming(), settingId)
+        && incoming().keys().hasAll(['id', 'key', 'value', 'group', 'description', 'isSecret', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'key', 'value', 'group', 'description', 'isSecret', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming());
+      allow update: if isAdmin()
+        && isValidId(settingId)
+        && isValidSystemSetting(incoming(), settingId)
+        && isValidUpdateTimestamps()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['value', 'group', 'description', 'status', 'updatedAt']);
+      allow delete: if isValidId(settingId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 10. Media Assets (Telegram file_id Metadata Only)
+    // ------------------------------------------------------------------
+    match /media_assets/{assetId} {
+      allow get: if isValidId(assetId) && (isAdmin() || (isVerifiedUser() && existing().ownerId == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && resource.data.ownerId == request.auth.uid);
+      allow create: if isVerifiedUser()
+        && isValidId(assetId)
+        && isValidMediaAsset(incoming(), assetId)
+        && incoming().keys().hasAll(['id', 'ownerId', 'telegramFileId', 'fileName', 'mimeType', 'sizeBytes', 'folder', 'mediaUrl', 'status', 'createdAt', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'ownerId', 'telegramFileId', 'fileName', 'mimeType', 'sizeBytes', 'folder', 'telegramMessageId', 'mediaUrl', 'status', 'createdAt', 'updatedAt'])
+        && isValidCreateTimestamps(incoming())
+        && (isAdmin() || incoming().ownerId == request.auth.uid);
+      allow update: if isAdmin()
+        && isValidId(assetId)
+        && isValidMediaAsset(incoming(), assetId)
+        && isValidUpdateTimestamps()
+        && incoming().ownerId == existing().ownerId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['fileName', 'folder', 'status', 'updatedAt']);
+      allow delete: if isValidId(assetId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 11. Private Runtime Config (Admin-Only DB Storage for Env Variables)
+    // ------------------------------------------------------------------
+    function isValidPrivateRuntimeConfig(data, docId) {
+      return data.id is string && isValidId(docId) && data.id == docId
+        && data.key is string && data.key.size() >= 2 && data.key.size() <= 120 && data.key.matches('^[a-zA-Z0-9._\\-]+$')
+        && data.value is string && data.value.size() <= 2000
+        && data.group in ['telegram', 'drive', 'security']
+        && data.isSecret is bool
+        && data.updatedAt is timestamp;
+    }
+
+    match /private_runtime_config/{configId} {
+      allow get: if isValidId(configId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && isValidPrivateRuntimeConfig(incoming(), configId)
+        && incoming().keys().hasAll(['id', 'key', 'value', 'group', 'isSecret', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'key', 'value', 'group', 'isSecret', 'updatedAt']);
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && isValidPrivateRuntimeConfig(incoming(), configId)
+        && incoming().keys().hasAll(['id', 'key', 'value', 'group', 'isSecret', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'key', 'value', 'group', 'isSecret', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['value', 'group', 'isSecret', 'updatedAt']);
+      allow delete: if isValidId(configId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // 12. Private Bot Message Templates (Admin-Only DB Storage)
+    // ------------------------------------------------------------------
+    function isValidPrivateBotTemplate(data, docId) {
+      return data.id is string && isValidId(docId) && data.id == docId
+        && data.key is string && data.key.size() >= 2 && data.key.size() <= 120 && data.key.matches('^[a-zA-Z0-9._\\-]+$')
+        && data.body is string && data.body.size() >= 1 && data.body.size() <= 4000
+        && data.bot in ['admin', 'customer']
+        && data.updatedAt is timestamp;
+    }
+
+    match /private_bot_templates/{templateId} {
+      allow get: if isValidId(templateId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin()
+        && isValidId(templateId)
+        && isValidPrivateBotTemplate(incoming(), templateId)
+        && incoming().keys().hasAll(['id', 'key', 'body', 'bot', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'key', 'body', 'bot', 'updatedAt']);
+      allow update: if isAdmin()
+        && isValidId(templateId)
+        && isValidPrivateBotTemplate(incoming(), templateId)
+        && incoming().keys().hasAll(['id', 'key', 'body', 'bot', 'updatedAt'])
+        && incoming().keys().hasOnly(['id', 'key', 'body', 'bot', 'updatedAt'])
+        && incoming().diff(existing()).affectedKeys().hasOnly(['body', 'bot', 'updatedAt']);
+      allow delete: if isValidId(templateId) && isAdmin();
+    }
+  }
+}

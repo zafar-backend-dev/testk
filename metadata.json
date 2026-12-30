@@ -1,0 +1,6 @@
+{
+  "name": "AD Platform — Telegram Advertising Management",
+  "description": "Professional Telegram advertising and announcement management platform with independent Customer & Admin WebApps, separate Telegram Bot modules, and real Google Drive central storage (AD_PLATFORM/database/db.json).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,11 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+database/runtime-settings.json
+database/client-admin-data.json
+database/bot-templates.json

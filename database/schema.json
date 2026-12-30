@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "AD Platform Central Database Schema",
+  "description": "Google Drive database/db.json schema for the Telegram Advertising Platform. Note: Google Drive is object/file storage, not an ACID relational database. Concurrency is coordinated via in-process mutex queuing, optimistic revision checks, and idempotency keys.",
+  "schemaVersion": "1.0.0",
+  "storageEngine": "google_drive_json",
+  "baseRecordFields": ["id", "createdAt", "updatedAt", "status"],
+  "collections": [
+    "users",
+    "admins",
+    "roles",
+    "permissions",
+    "advertisements",
+    "advertisement_categories",
+    "advertisement_templates",
+    "channels",
+    "wallets",
+    "transactions",
+    "payments",
+    "payment_attempts",
+    "pricing_plans",
+    "notifications",
+    "support_messages",
+    "audit_logs",
+    "system_settings"
+  ],
+  "driveFolderStructure": {
+    "root": "AD_PLATFORM",
+    "folders": [
+      "frontend",
+      "frontend/customer",
+      "frontend/admin",
+      "backend",
+      "backend/api",
+      "backend/services",
+      "backend/middleware",
+      "backend/repositories",
+      "telegram-bots",
+      "telegram-bots/customer-bot",
+      "telegram-bots/admin-bot",
+      "database",
+      "uploads",
+      "uploads/images",
+      "uploads/videos",
+      "uploads/advertisements",
+      "backups",
+      "backups/daily",
+      "backups/weekly",
+      "documentation",
+      "logs"
+    ]
+  }
+}
